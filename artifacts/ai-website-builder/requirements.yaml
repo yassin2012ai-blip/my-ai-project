@@ -1,0 +1,16 @@
+packages:
+  "@monaco-editor/react": "VS Code-like code editor for HTML/CSS/JS"
+  "react-resizable-panels": "Resizable split-pane layout like VS Code"
+  "zustand": "Global state management for project files and chat"
+  "react-markdown": "Render AI chat responses with code blocks"
+  "clsx": "Utility for constructing className strings conditionally"
+  "tailwind-merge": "Utility to merge Tailwind CSS classes"
+  "date-fns": "Date formatting"
+  "lucide-react": "Beautiful icons"
+
+images: []
+
+notes:
+  - "The backend API is expected to provide CRUD endpoints for projects and files."
+  - "The AI chat endpoint POST /api/ai/chat should return SSE streams."
+  - "UI is built mimicking a VS Code dark theme developer tool."
