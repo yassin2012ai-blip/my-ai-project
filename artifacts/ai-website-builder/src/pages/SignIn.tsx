@@ -1,13 +1,21 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { Code2, Sparkles, Users, Zap } from "lucide-react";
 import { useAuthStore } from "../store/use-auth-store";
 
 export default function SignInPage() {
-  const { signIn } = useAuthStore();
+  const { signIn, isSignedIn } = useAuthStore();
+  const [, setLocation] = useLocation();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isSignedIn) setLocation("/dashboard");
+  }, [isSignedIn, setLocation]);
+
+  if (isSignedIn) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -20,9 +28,9 @@ export default function SignInPage() {
       return;
     }
     setLoading(true);
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 400));
     signIn(name.trim(), email.trim());
-    setLoading(false);
+    setLocation("/dashboard");
   };
 
   return (
@@ -84,6 +92,7 @@ export default function SignInPage() {
                 value={name}
                 onChange={(e) => { setName(e.target.value); setError(""); }}
                 placeholder="John Doe"
+                autoFocus
                 className="w-full bg-[#1e1e1e] border border-[#3e3e42] text-white rounded-lg px-4 py-2.5 text-sm outline-none focus:border-[#007acc] focus:ring-1 focus:ring-[#007acc] placeholder-gray-500 transition"
               />
             </div>
