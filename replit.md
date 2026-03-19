@@ -2,7 +2,7 @@
 
 ## Overview
 
-A production-grade AI-powered website builder developer tool with a VS Code-inspired dark UI. Features a split-pane layout with file explorer, Monaco code editor, live preview panel, and AI chat assistant.
+A production-grade AI-powered website builder developer tool with a VS Code-inspired dark UI. Features a sign-in page, project dashboard, team management, and a 4-panel split editor with file explorer, Monaco code editor, live preview, and AI chat assistant.
 
 ## Stack
 

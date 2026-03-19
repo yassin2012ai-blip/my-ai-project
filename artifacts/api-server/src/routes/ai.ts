@@ -34,7 +34,7 @@ Be concise but thorough. Explain what you're doing briefly, then provide the cod
 ${filesContext}${activeFileContext}`;
 
     const stream = await openai.chat.completions.create({
-      model: "gpt-5.3-codex",
+      model: "gpt-5.2",
       max_completion_tokens: 8192,
       messages: [
         { role: "system", content: systemPrompt },
