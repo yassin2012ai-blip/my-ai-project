@@ -7,13 +7,16 @@ const router: IRouter = Router();
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
 
-
 function toSlug(name: string): string {
   return name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
+    .slice(0, 50);
+}
+
+function toBase64(str: string): string {
+  return Buffer.from(str, "utf-8").toString("base64");
 }
 
 async function githubRequest(path: string, method: string, body?: unknown) {
@@ -28,24 +31,8 @@ async function githubRequest(path: string, method: string, body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json() as Record<string, unknown>;
-  if (!res.ok) throw new Error(`GitHub ${method} ${path} failed: ${JSON.stringify(data)}`);
+  if (!res.ok) throw new Error(`GitHub ${method} ${path} → ${res.status}: ${(data.message as string) ?? JSON.stringify(data)}`);
   return data;
-}
-
-async function getOrCreateRepo(repoName: string): Promise<{ fullName: string; cloneUrl: string }> {
-  try {
-    const repo = await githubRequest(`/repos/${await getGithubUsername()}/${repoName}`, "GET") as { full_name: string; clone_url: string };
-    return { fullName: repo.full_name, cloneUrl: repo.clone_url };
-  } catch {
-    const created = await githubRequest("/user/repos", "POST", {
-      name: repoName,
-      private: false,
-      auto_init: false,
-      description: "Deployed via AI Website Builder",
-    }) as { full_name: string; clone_url: string };
-    await new Promise((r) => setTimeout(r, 1500));
-    return { fullName: created.full_name, cloneUrl: created.clone_url };
-  }
 }
 
 let _cachedUsername: string | null = null;
@@ -56,63 +43,61 @@ async function getGithubUsername(): Promise<string> {
   return _cachedUsername;
 }
 
+async function getOrCreateRepo(repoName: string, owner: string): Promise<string> {
+  // Try to get existing repo
+  try {
+    const repo = await githubRequest(`/repos/${owner}/${repoName}`, "GET") as { full_name: string };
+    return repo.full_name;
+  } catch {
+    // Create new repo — auto_init:true gives it an initial commit so Contents API works immediately
+    const created = await githubRequest("/user/repos", "POST", {
+      name: repoName,
+      private: false,
+      auto_init: true,
+      description: "Deployed via AI Website Builder",
+    }) as { full_name: string };
+    // Give GitHub a moment to finish initializing
+    await new Promise((r) => setTimeout(r, 2000));
+    return created.full_name;
+  }
+}
+
 async function pushFilesToRepo(
   repoFullName: string,
   files: { name: string; content: string }[]
 ) {
   const [owner, repo] = repoFullName.split("/");
 
-  let treeSha: string;
-  let parentSha: string | undefined;
+  // Push files sequentially using the Contents API — works on both empty and existing repos
+  for (const file of files) {
+    let existingSha: string | undefined;
 
-  try {
-    const ref = await githubRequest(`/repos/${owner}/${repo}/git/refs/heads/main`, "GET") as { object: { sha: string } };
-    parentSha = ref.object.sha;
-    const commit = await githubRequest(`/repos/${owner}/${repo}/git/commits/${parentSha}`, "GET") as { tree: { sha: string } };
-    treeSha = commit.tree.sha;
-  } catch {
-    treeSha = "";
-    parentSha = undefined;
-  }
+    // Check if the file already exists (need its sha to update)
+    try {
+      const existing = await githubRequest(
+        `/repos/${owner}/${repo}/contents/${file.name}`,
+        "GET"
+      ) as { sha?: string };
+      existingSha = existing.sha as string | undefined;
+    } catch {
+      // File doesn't exist yet — that's fine, we'll create it
+    }
 
-  const blobs = await Promise.all(
-    files.map(async (f) => {
-      const blob = await githubRequest(`/repos/${owner}/${repo}/git/blobs`, "POST", {
-        content: f.content,
-        encoding: "utf-8",
-      }) as { sha: string };
-      return { path: f.name, mode: "100644", type: "blob", sha: blob.sha };
-    })
-  );
+    const payload: Record<string, unknown> = {
+      message: `Update ${file.name} via AI Website Builder`,
+      content: toBase64(file.content),
+    };
+    if (existingSha) payload.sha = existingSha;
 
-  const treePayload: Record<string, unknown> = { tree: blobs };
-  if (treeSha) treePayload.base_tree = treeSha;
-
-  const tree = await githubRequest(`/repos/${owner}/${repo}/git/trees`, "POST", treePayload) as { sha: string };
-
-  const commitPayload: Record<string, unknown> = {
-    message: "Deploy via AI Website Builder",
-    tree: tree.sha,
-  };
-  if (parentSha) commitPayload.parents = [parentSha];
-
-  const newCommit = await githubRequest(`/repos/${owner}/${repo}/git/commits`, "POST", commitPayload) as { sha: string };
-
-  if (parentSha) {
-    await githubRequest(`/repos/${owner}/${repo}/git/refs/heads/main`, "PATCH", {
-      sha: newCommit.sha,
-      force: true,
-    });
-  } else {
-    await githubRequest(`/repos/${owner}/${repo}/git/refs`, "POST", {
-      ref: "refs/heads/main",
-      sha: newCommit.sha,
-    });
+    await githubRequest(
+      `/repos/${owner}/${repo}/contents/${file.name}`,
+      "PUT",
+      payload
+    );
   }
 }
 
 async function deployToVercel(
-  repoFullName: string,
   projectSlug: string,
   files: { name: string; content: string }[]
 ): Promise<string> {
@@ -124,28 +109,19 @@ async function deployToVercel(
   const teamId = process.env.VERCEL_TEAM_ID;
   const qs = teamId ? `?teamId=${teamId}` : "";
 
-  const vercelFiles = files.map((f) => ({
-    file: f.name,
-    data: f.content,
-    encoding: "utf-8",
-  }));
-
-  const deployPayload: Record<string, unknown> = {
+  // Deploy using Vercel's file-upload API (no GitHub connection needed)
+  const deployPayload = {
     name: projectSlug,
-    files: vercelFiles,
+    files: files.map((f) => ({
+      file: f.name,
+      data: f.content,
+      encoding: "utf-8",
+    })),
     projectSettings: {
       framework: null,
-      outputDirectory: "./",
     },
+    target: "production",
   };
-
-  if (repoFullName) {
-    deployPayload.gitSource = {
-      type: "github",
-      repo: repoFullName,
-      ref: "main",
-    };
-  }
 
   const deployRes = await fetch(`https://api.vercel.com/v13/deployments${qs}`, {
     method: "POST",
@@ -155,82 +131,129 @@ async function deployToVercel(
 
   const deployData = await deployRes.json() as Record<string, unknown>;
   if (!deployRes.ok) {
-    throw new Error(`Vercel deploy failed: ${JSON.stringify(deployData)}`);
+    throw new Error(
+      `Vercel deploy failed: ${(deployData.error as Record<string, string>)?.message ?? JSON.stringify(deployData)}`
+    );
   }
 
   const deploymentId = deployData.id as string;
-  const deploymentUrl = (deployData.url as string) || `${projectSlug}.vercel.app`;
+  const immediateUrl = deployData.url as string;
 
+  // Poll for ready state (up to ~90 seconds)
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 3000));
-    const statusRes = await fetch(`https://api.vercel.com/v13/deployments/${deploymentId}${qs}`, { headers });
-    const statusData = await statusRes.json() as { readyState?: string; url?: string };
-    if (statusData.readyState === "READY") {
-      return `https://${statusData.url || deploymentUrl}`;
+    const statusRes = await fetch(
+      `https://api.vercel.com/v13/deployments/${deploymentId}${qs}`,
+      { headers }
+    );
+    const status = await statusRes.json() as { readyState?: string; url?: string };
+
+    if (status.readyState === "READY") {
+      return `https://${status.url ?? immediateUrl}`;
     }
-    if (statusData.readyState === "ERROR" || statusData.readyState === "CANCELED") {
-      throw new Error(`Vercel deployment ${statusData.readyState}`);
+    if (status.readyState === "ERROR" || status.readyState === "CANCELED") {
+      throw new Error(`Vercel deployment reached state: ${status.readyState}`);
     }
   }
 
-  return `https://${deploymentUrl}`;
+  // Return best-effort URL if polling times out
+  return `https://${immediateUrl}`;
 }
 
 router.post("/projects/:id/deploy", async (req, res) => {
   if (!GITHUB_TOKEN || !VERCEL_TOKEN) {
-    return res.status(500).json({ error: "GITHUB_TOKEN and VERCEL_TOKEN environment variables must be set." });
+    return res.status(500).json({
+      error: "GITHUB_TOKEN and VERCEL_TOKEN must be set in environment secrets.",
+    });
   }
 
   let step = "loading project";
   try {
     const projectId = parseInt(req.params.id);
 
-    step = "loading project";
-    const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+    const [project] = await db
+      .select()
+      .from(projectsTable)
+      .where(eq(projectsTable.id, projectId));
     if (!project) return res.status(404).json({ error: "Project not found" });
 
-    const files = await db.select().from(projectFilesTable).where(eq(projectFilesTable.projectId, projectId));
-    if (!files.length) return res.status(400).json({ error: "Project has no files to deploy" });
+    const files = await db
+      .select()
+      .from(projectFilesTable)
+      .where(eq(projectFilesTable.projectId, projectId));
+    if (!files.length)
+      return res.status(400).json({ error: "Project has no files to deploy" });
 
     const slug = project.slug || `ai-builder-${toSlug(project.name)}-${projectId}`;
     const filePayload = files.map((f) => ({ name: f.name, content: f.content }));
 
-    step = "creating GitHub repo";
-    const { fullName } = await getOrCreateRepo(slug);
+    step = "creating GitHub repository";
+    const owner = await getGithubUsername();
+    const repoFullName = await getOrCreateRepo(slug, owner);
 
     step = "pushing files to GitHub";
-    await pushFilesToRepo(fullName, filePayload);
+    await pushFilesToRepo(repoFullName, filePayload);
 
     step = "deploying to Vercel";
-    const liveUrl = await deployToVercel(fullName, slug, filePayload);
+    const liveUrl = await deployToVercel(slug, filePayload);
 
-    step = "saving deployment info";
+    step = "saving deployment record";
     await db
       .update(projectsTable)
       .set({ slug, publishedAt: new Date(), updatedAt: new Date() })
       .where(eq(projectsTable.id, projectId));
 
-    return res.json({ url: liveUrl, slug, repoName: fullName });
+    return res.json({ url: liveUrl, slug, repoName: repoFullName });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`Deploy failed at step "${step}":`, msg);
-    return res.status(500).json({ error: `Deploy failed at step "${step}": ${msg}` });
+    return res.status(500).json({ error: `Failed at "${step}": ${msg}` });
   }
 });
 
 router.get("/projects/:id/deployment", async (req, res) => {
   try {
     const projectId = parseInt(req.params.id);
-    const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+    const [project] = await db
+      .select()
+      .from(projectsTable)
+      .where(eq(projectsTable.id, projectId));
     if (!project) return res.status(404).json({ error: "Project not found" });
 
     if (!project.slug || !project.publishedAt) {
       return res.json({ deployed: false });
     }
 
-    const slug = project.slug;
-    const url = `https://${slug}.vercel.app`;
-    return res.json({ deployed: true, url, slug, publishedAt: project.publishedAt });
+    // Fetch actual deployment URL from Vercel
+    const headers = { Authorization: `Bearer ${VERCEL_TOKEN}` };
+    const teamId = process.env.VERCEL_TEAM_ID;
+    const qs = teamId ? `?teamId=${teamId}&limit=1` : "?limit=1";
+
+    try {
+      const deploymentsRes = await fetch(
+        `https://api.vercel.com/v6/deployments${qs}&projectId=${project.slug}`,
+        { headers }
+      );
+      const deploymentsData = await deploymentsRes.json() as { deployments?: Array<{ url: string; readyState: string }> };
+      const latest = deploymentsData.deployments?.[0];
+      if (latest?.url && latest.readyState === "READY") {
+        return res.json({
+          deployed: true,
+          url: `https://${latest.url}`,
+          slug: project.slug,
+          publishedAt: project.publishedAt,
+        });
+      }
+    } catch {
+      // Fall back to best-guess URL
+    }
+
+    return res.json({
+      deployed: true,
+      url: `https://${project.slug}.vercel.app`,
+      slug: project.slug,
+      publishedAt: project.publishedAt,
+    });
   } catch (err) {
     return res.status(500).json({ error: "Failed to get deployment info" });
   }
