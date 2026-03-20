@@ -2,17 +2,19 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useBuilderStore } from "../store/use-builder-store";
 import { useCreateFile, useUpdateFile } from "./use-projects";
-import type { ProjectWithFiles } from "../types";
+import type { ChatMessage } from "../types";
 
 interface AiChatRequest {
   message: string;
   projectId: number;
   files: Array<{ name: string; content: string; language: string }>;
   activeFile?: string;
+  history: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
 export function useAiChat() {
-  const { addChatMessage, updateLastMessage, refreshPreview } = useBuilderStore();
+  const { addChatMessage, updateLastMessage, setLastMessageFiles, refreshPreview, chatMessages } =
+    useBuilderStore();
   const [isProcessing, setIsProcessing] = useState(false);
   const updateFileMutation = useUpdateFile();
   const createFileMutation = useCreateFile();
@@ -39,7 +41,8 @@ export function useAiChat() {
     });
 
     try {
-      const res = await fetch("/api/ai/chat", {
+      const apiBase = import.meta.env.BASE_URL.replace(/\/$/, "");
+      const res = await fetch(`${apiBase}/api/ai/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -51,6 +54,7 @@ export function useAiChat() {
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
+      const editedFiles: string[] = [];
 
       while (true) {
         const { value, done } = await reader.read();
@@ -61,56 +65,63 @@ export function useAiChat() {
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n\n");
-        buffer = lines.pop() || "";
+        buffer = lines.pop() ?? "";
 
         for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
           const dataStr = line.slice(6).trim();
-          if (dataStr === "[DONE]") continue;
+          if (!dataStr || dataStr === "[DONE]") continue;
 
           try {
-            const data = JSON.parse(dataStr);
+            const data = JSON.parse(dataStr) as {
+              content?: string;
+              fileEdit?: { name: string; content: string };
+              editedFiles?: string[];
+              done?: boolean;
+              error?: string;
+            };
 
             if (data.done) {
               updateLastMessage("", false);
+              if (editedFiles.length > 0) {
+                setLastMessageFiles(editedFiles);
+              }
             } else if (data.content) {
               updateLastMessage(data.content, true);
             } else if (data.fileEdit) {
               const { name, content } = data.fileEdit;
               const fileId = getFileIdByName(name);
 
-              // Determine language from file extension
               let language = "html";
               if (name.endsWith(".css")) language = "css";
-              else if (name.endsWith(".js")) language = "javascript";
-              else if (name.endsWith(".ts")) language = "typescript";
+              else if (name.endsWith(".js") || name.endsWith(".mjs")) language = "javascript";
+              else if (name.endsWith(".ts") || name.endsWith(".tsx")) language = "typescript";
               else if (name.endsWith(".json")) language = "json";
+              else if (name.endsWith(".md")) language = "markdown";
 
               if (fileId) {
-                // Update existing file
                 await updateFileMutation.mutateAsync({
                   projectId: payload.projectId,
                   fileId,
                   data: { content },
                 });
               } else {
-                // Create new file
                 await createFileMutation.mutateAsync({
                   projectId: payload.projectId,
                   data: { name, language, content },
                 });
               }
 
-              // Refresh project data so editor + preview update
-              await queryClient.invalidateQueries({
-                queryKey: ["projects", payload.projectId],
-              });
+              editedFiles.push(name);
+              await queryClient.invalidateQueries({ queryKey: ["projects", payload.projectId] });
               refreshPreview();
+            } else if (data.editedFiles) {
+              // Server-side summary of all edited files
             } else if (data.error) {
-              updateLastMessage(`\n\n**Error:** ${data.error}`, false);
+              updateLastMessage(`\n\n⚠️ **Error:** ${data.error}`, false);
             }
           } catch {
-            // ignore parse errors on individual chunks
+            // Ignore individual chunk parse errors
           }
         }
       }
