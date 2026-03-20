@@ -1,10 +1,97 @@
 import { useState } from "react";
-import { Link } from "wouter";
-import { Plus, Code2, Trash2, ExternalLink, Users, LogOut, Clock } from "lucide-react";
+import { Link, useLocation } from "wouter";
+import {
+  Plus, Code2, Trash2, ExternalLink, Users, LogOut,
+  Clock, Rocket, CheckCircle2, AlertCircle, Loader2, Globe
+} from "lucide-react";
 import { useProjects, useCreateProject, useDeleteProject } from "../hooks/use-projects";
 import { useAuthStore } from "../store/use-auth-store";
 import { useBuilderStore } from "../store/use-builder-store";
+import { useDeployProject, useDeployment } from "../hooks/use-deploy";
 import { formatDistanceToNow } from "date-fns";
+
+function DeployButton({ projectId }: { projectId: number }) {
+  const deploy = useDeployProject();
+  const { data: deployment, refetch } = useDeployment(projectId);
+  const [error, setError] = useState("");
+
+  const handleDeploy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setError("");
+    try {
+      await deploy.mutateAsync(projectId);
+      refetch();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Deployment failed");
+    }
+  };
+
+  const isDeploying = deploy.isPending;
+
+  if (isDeploying) {
+    return (
+      <div className="mt-3 flex items-center gap-2 text-xs text-[#007acc]">
+        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        <span>Deploying… this takes ~30s</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="mt-3">
+        <div className="flex items-start gap-1.5 text-xs text-red-400 mb-1.5">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span className="line-clamp-2">{error}</span>
+        </div>
+        <button
+          onClick={handleDeploy}
+          className="text-xs bg-[#007acc] hover:bg-[#005fa3] text-white px-2.5 py-1 rounded transition"
+        >
+          Retry Deploy
+        </button>
+      </div>
+    );
+  }
+
+  if (deployment?.deployed && deployment.url) {
+    return (
+      <div className="mt-3">
+        <div className="flex items-center gap-1.5 text-xs text-green-400 mb-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Deployed</span>
+        </div>
+        <a
+          href={deployment.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-1 text-xs text-[#007acc] hover:underline truncate"
+        >
+          <Globe className="w-3 h-3 shrink-0" />
+          <span className="truncate">{deployment.url.replace("https://", "")}</span>
+          <ExternalLink className="w-3 h-3 shrink-0" />
+        </a>
+        <button
+          onClick={handleDeploy}
+          className="mt-2 text-xs text-gray-500 hover:text-white transition"
+        >
+          Redeploy
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      onClick={handleDeploy}
+      className="mt-3 flex items-center gap-1.5 text-xs bg-[#1e1e1e] border border-[#3e3e42] hover:border-[#007acc] hover:text-[#007acc] text-gray-400 px-2.5 py-1.5 rounded-lg transition"
+    >
+      <Rocket className="w-3.5 h-3.5" />
+      Deploy to Vercel
+    </button>
+  );
+}
 
 export default function DashboardPage() {
   const { user, signOut, team } = useAuthStore();
@@ -12,6 +99,7 @@ export default function DashboardPage() {
   const createProject = useCreateProject();
   const deleteProject = useDeleteProject();
   const { setActiveProject } = useBuilderStore();
+  const [, setLocation] = useLocation();
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -23,12 +111,12 @@ export default function DashboardPage() {
     setNewName("");
     setCreating(false);
     setActiveProject(p.id);
-    window.location.href = "/builder";
+    setLocation("/builder");
   };
 
   const handleOpen = (id: number) => {
     setActiveProject(id);
-    window.location.href = "/builder";
+    setLocation("/builder");
   };
 
   const handleDelete = async (e: React.MouseEvent, id: number, name: string) => {
@@ -123,7 +211,7 @@ export default function DashboardPage() {
         {isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {[...Array(3)].map((_, i) => (
-              <div key={i} className="bg-[#252526] rounded-xl p-5 animate-pulse h-36 border border-[#3e3e42]" />
+              <div key={i} className="bg-[#252526] rounded-xl p-5 animate-pulse h-40 border border-[#3e3e42]" />
             ))}
           </div>
         ) : projects?.length === 0 ? (
@@ -138,17 +226,17 @@ export default function DashboardPage() {
               <div
                 key={project.id}
                 onClick={() => handleOpen(project.id)}
-                className="bg-[#252526] border border-[#3e3e42] hover:border-[#007acc] rounded-xl p-5 cursor-pointer group transition-all hover:shadow-lg hover:shadow-[#007acc]/10"
+                className="bg-[#252526] border border-[#3e3e42] hover:border-[#007acc] rounded-xl p-5 cursor-pointer group transition-all hover:shadow-lg hover:shadow-[#007acc]/10 flex flex-col"
               >
-                <div className="flex items-start justify-between mb-4">
-                  <div className="w-10 h-10 bg-[#007acc]/20 rounded-lg flex items-center justify-center">
+                <div className="flex items-start justify-between mb-3">
+                  <div className="w-10 h-10 bg-[#007acc]/20 rounded-lg flex items-center justify-center shrink-0">
                     <Code2 className="w-5 h-5 text-[#007acc]" />
                   </div>
                   <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition">
                     <button
                       onClick={(e) => { e.stopPropagation(); handleOpen(project.id); }}
                       className="p-1.5 rounded-md text-gray-400 hover:text-white hover:bg-[#2d2d30] transition"
-                      title="Open"
+                      title="Open Editor"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </button>
@@ -164,14 +252,14 @@ export default function DashboardPage() {
 
                 <h3 className="font-semibold text-white mb-1 truncate">{project.name}</h3>
                 {project.description && (
-                  <p className="text-gray-400 text-xs mb-3 line-clamp-2">{project.description}</p>
+                  <p className="text-gray-400 text-xs mb-2 line-clamp-2">{project.description}</p>
                 )}
-                <div className="flex items-center gap-1 text-gray-500 text-xs mt-3">
+                <div className="flex items-center gap-1 text-gray-500 text-xs">
                   <Clock className="w-3 h-3" />
-                  <span>
-                    Updated {formatDistanceToNow(new Date(project.updatedAt), { addSuffix: true })}
-                  </span>
+                  <span>Updated {formatDistanceToNow(new Date(project.updatedAt), { addSuffix: true })}</span>
                 </div>
+
+                <DeployButton projectId={project.id} />
               </div>
             ))}
           </div>
@@ -204,7 +292,9 @@ export default function DashboardPage() {
                   +{team.length - 5}
                 </div>
               )}
-              <span className="ml-4 self-center text-gray-400 text-sm">{team.length} member{team.length !== 1 ? "s" : ""}</span>
+              <span className="ml-4 self-center text-gray-400 text-sm">
+                {team.length} member{team.length !== 1 ? "s" : ""}
+              </span>
             </div>
           </div>
         )}
